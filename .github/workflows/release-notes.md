@@ -47,7 +47,9 @@ safe-outputs:
       - pairs/*/change-records/**
 ---
 
-# Release notes and change record for pair ${{ github.event.inputs.pair }}
+# Release notes and change record
+
+This run is for pair ${{ github.event.inputs.pair }} only.
 
 Prepare release ${{ github.event.inputs.version }} for pair ${{ github.event.inputs.pair }}.
 Follow the pair's rules in `pairs/pair-${{ github.event.inputs.pair }}/rules/release-rules.md`.

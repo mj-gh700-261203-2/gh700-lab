@@ -45,7 +45,9 @@ safe-outputs:
     max: 1
 ---
 
-# Compliance check for pair ${{ github.event.inputs.pair }}
+# Compliance check
+
+This run is for pair ${{ github.event.inputs.pair }} only.
 
 Review `pairs/pair-${{ github.event.inputs.pair }}/procedure/access-review.md` as it stands
 on the head branch of pull request #${{ github.event.inputs.pr }}, using the

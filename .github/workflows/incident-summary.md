@@ -42,7 +42,9 @@ safe-outputs:
     max: 10
 ---
 
-# Incident summaries for pair ${{ github.event.inputs.pair }}
+# Incident summaries
+
+This run is for pair ${{ github.event.inputs.pair }} only.
 
 Work only on open issues that have **both** the labels "incident" and
 "pair-${{ github.event.inputs.pair }}", and no severity label yet (sev-1, sev-2 or sev-3).

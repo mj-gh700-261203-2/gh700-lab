@@ -47,7 +47,9 @@ safe-outputs:
     max: 1
 ---
 
-# Daily request triage for pair ${{ github.event.inputs.pair }}
+# Daily request triage
+
+This run is for pair ${{ github.event.inputs.pair }} only.
 
 Work only on open issues in this repository that have **both** the labels
 "request" and "pair-${{ github.event.inputs.pair }}", and not the label "triaged".
