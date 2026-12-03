@@ -28,8 +28,8 @@ frontmatter, the part between the two `---` lines:
 
 Write your answers here:
 
-1.
-2.
-3.
-4.
-5.
+1. The trainer hitting the button
+2. nope
+3. labels, comments, issues
+4. [access, data, reporting, how-to, p1, p2, p3, triaged, urgent, needs-triage]
+5. 15
