@@ -1,0 +1,36 @@
+# Trainer button: creates labels, pair folders, CODEOWNERS and the seed data.
+# Run once after create-lab.sh, and again whenever pairs.csv changes.
+name: setup-lab
+on:
+  workflow_dispatch:
+    inputs:
+      pairs:
+        description: 'Pairs to set up: all, or a list such as 01,02'
+        default: all
+        required: true
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+concurrency: { group: lab-admin, cancel-in-progress: false }
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    environment: lab-admin      # holds LAB_DEPLOY_KEY; usable from main only
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PAIRS: ${{ inputs.pairs }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.LAB_DEPLOY_KEY }}   # pushes with the deploy key, which the ruleset lets bypass
+      - name: Only the trainer may run this
+        run: scripts/lab.sh require-admin "${{ github.actor }}"
+      - run: scripts/lab.sh labels
+      - run: scripts/lab.sh folders "$PAIRS"
+      - run: scripts/lab.sh codeowners
+      - run: scripts/lab.sh seed "$PAIRS" all
+      - name: Summary
+        run: |
+          echo "Set-up finished for pairs $PAIRS. Next, run preflight." >> "$GITHUB_STEP_SUMMARY"

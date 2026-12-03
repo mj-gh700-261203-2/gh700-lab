@@ -1,0 +1,34 @@
+# Trainer button: returns pairs to a known state. Archives the lab's issues,
+# closes its open pull requests, restores the pair's files and seeds again.
+name: reset-lab
+on:
+  workflow_dispatch:
+    inputs:
+      pairs:
+        description: 'Pairs to reset: all, or a list such as 03 or 01,02'
+        default: all
+        required: true
+      lab:
+        description: 'Which lab to reset'
+        type: choice
+        options: [all, lab-1, lab-2, lab-3, lab-4, lab-5, lab-6]
+        default: all
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+concurrency: { group: lab-admin, cancel-in-progress: false }
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    environment: lab-admin      # holds LAB_DEPLOY_KEY; usable from main only
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.LAB_DEPLOY_KEY }}   # pushes with the deploy key, which the ruleset lets bypass
+      - name: Only the trainer may run this
+        run: scripts/lab.sh require-admin "${{ github.actor }}"
+      - run: scripts/lab.sh reset "${{ inputs.pairs }}" "${{ inputs.lab }}" | tee -a "$GITHUB_STEP_SUMMARY"

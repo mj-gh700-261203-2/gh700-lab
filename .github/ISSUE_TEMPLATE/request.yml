@@ -1,0 +1,22 @@
+name: Request
+description: Ask the programme team for help
+title: "[Request] "
+labels: ["request"]
+body:
+  - type: markdown
+    attributes:
+      value: "After you create the issue, add your pair label (pair-NN) under Labels."
+  - type: textarea
+    id: details
+    attributes:
+      label: What do you need?
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact
+      options:
+        - Blocks my team's work
+        - Deadline within 5 days
+        - Normal

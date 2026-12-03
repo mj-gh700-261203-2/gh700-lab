@@ -1,0 +1,2 @@
+# Logs that gh aw audit / gh aw logs save locally: never commit them
+.github/aw/logs/

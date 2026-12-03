@@ -1,0 +1,36 @@
+# Trainer button: starts one agentic workflow for every pair, in waves.
+# Every run uses the trainer's COPILOT_GITHUB_TOKEN, so only an admin may start it.
+name: run-all-pairs
+on:
+  workflow_dispatch:
+    inputs:
+      workflow:
+        description: 'Agentic workflow to run'
+        type: choice
+        options: [daily-triage, incident-summary, release-notes, compliance-check]
+      pairs:
+        description: 'all (every pair except 00), or a list such as 03 or 01,02'
+        default: all
+        required: true
+      version:
+        description: 'Release version (release-notes only)'
+        default: '1.1.0'
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+  issues: read
+concurrency: { group: run-all-pairs, cancel-in-progress: false }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Only the trainer may run this
+        run: scripts/lab.sh require-admin "${{ github.actor }}"
+      - run: scripts/lab.sh run-all "${{ inputs.workflow }}" "${{ inputs.pairs }}" "${{ inputs.version }}" | tee -a "$GITHUB_STEP_SUMMARY"

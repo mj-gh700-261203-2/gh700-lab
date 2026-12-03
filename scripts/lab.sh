@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# lab.sh: set-up, seeding, reset, checks and run-all for the GH-700 shared lab.
+#
+# The workflow buttons (setup-lab, reset-lab, preflight, run-all-pairs) call this
+# script. You can also run it yourself from the repository root, as an owner of
+# the organisation, if a button fails:
+#
+#   scripts/lab.sh labels                     create or update every label
+#   scripts/lab.sh folders  PAIRS             create missing pair folders
+#   scripts/lab.sh codeowners                 write .github/CODEOWNERS from pairs.csv
+#   scripts/lab.sh seed     PAIRS LAB         seed issues and pull requests
+#   scripts/lab.sh reset    PAIRS LAB         archive, restore files, seed again
+#   scripts/lab.sh check                      pre-flight checks without AI
+#   scripts/lab.sh run-all  WORKFLOW PAIRS [VERSION]
+#   scripts/lab.sh require-admin USER         stop unless USER is a repository admin
+#
+# PAIRS: "all" (every pair, including the trainer's pair 00), or a list such as "01,02,07".
+#        run-all with "all" leaves out pair 00.
+# LAB:   "all", or one of lab-1 ... lab-6.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+REPO="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
+# shellcheck disable=SC1091
+source ./lab.conf
+WAVE_SIZE="${WAVE_SIZE:-6}"
+LABS="lab-1 lab-2 lab-3 lab-4 lab-5 lab-6"
+CHANGED=0          # set to 1 when files change; commit_files pushes them
+
+say()  { printf '%s\n' "$*"; }
+die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+slow() { sleep "${SLOW:-1}"; }   # keeps well below GitHub's content-creation limits
+
+# ---------- pairs.csv ----------------------------------------------------------
+pair_rows() { tail -n +2 pairs.csv | tr -d '\r' | grep -E '^[0-9]{2},' || true; }
+user_of()   { pair_rows | awk -F, -v p="$1" -v c="$2" '$1==p {print $c}'; }
+expand_pairs() {
+  local want="$1"
+  if [ "$want" = "all" ]; then pair_rows | cut -d, -f1
+  else tr ',' '\n' <<<"$want" | sed 's/ //g; /^$/d' | while read -r p; do
+         p=$(printf '%02d' "$((10#$p))")
+         pair_rows | cut -d, -f1 | grep -qx "$p" || die "pair $p is not in pairs.csv"
+         echo "$p"; done
+  fi
+}
+expand_labs() { if [ "$1" = "all" ]; then echo "$LABS"; else
+  grep -qw -- "$1" <<<"$LABS" || die "unknown lab: $1 (use all or lab-1 ... lab-6)"; echo "$1"; fi; }
+
+# ---------- labels ---------------------------------------------------------------
+cmd_labels() {
+  l(){ gh label create "$1" --color "$2" --description "$3" --force -R "$REPO" >/dev/null; }
+  l action-item C6F432 "Meeting action";      l needs-owner E5483C "No owner named"
+  l ws-programme 0E8A16 "Programme";          l ws-platform 1D76DB "Platform"
+  l ws-data 5319E7 "Data";                    l ws-change FBCA04 "Change"
+  l blocked B60205 "Blocked";                 l request BFD4F2 "Incoming request"
+  l access C5DEF5 "Category: access";         l data C5DEF5 "Category: data"
+  l reporting C5DEF5 "Category: reporting";   l how-to C5DEF5 "Category: how-to"
+  l p1 B60205 "Priority 1";  l p2 D93F0B "Priority 2";  l p3 FBCA04 "Priority 3"
+  l triaged 0E8A16 "Triaged";  l urgent B60205 "Urgent";  l needs-triage E5483C "Unclear"
+  l escalation B60205 "Escalation for on-call"
+  l incident 000000 "Incident or anomaly"
+  l sev-1 B60205 "Severity 1"; l sev-2 D93F0B "Severity 2"; l sev-3 FBCA04 "Severity 3"
+  l needs-engineer-review E5483C "Engineer to review"
+  l release 1D76DB "Release";  l compliance-gap E5483C "Compliance gap"
+  l canvas BFDADC "Solution canvas";  l preflight EDEDED "Trainer pre-flight"
+  l golden FFD700 "Kept from rehearsal as a fallback"
+  l archived EDEDED "Archived by reset-lab"
+  local p; for p in $(pair_rows | cut -d, -f1); do l "pair-$p" 5319E7 "Pair $p"; done
+  say "Labels ready."
+}
+
+# ---------- files ----------------------------------------------------------------
+fill() {  # fill PAIR FILE: replace the placeholders in one file
+  local p="$1" f="$2" u1 u2; u1=$(user_of "$p" 2); u2=$(user_of "$p" 3)
+  sed -i.bak -e "s/pair-NN/pair-$p/g; s/Pair NN/Pair $p/g; s/pair NN/pair $p/g" \
+             -e "s/@USER1/@$u1/g; s/@USER2/@$u2/g; s/status-reporter-pair-NN/status-reporter-pair-$p/g" "$f"
+  rm -f "$f.bak"
+}
+restore() {  # restore PAIR PATH...: copy template paths into the pair folder
+  local p="$1"; shift; local d="pairs/pair-$p" rel
+  for rel in "$@"; do
+    rm -rf "${d:?}/$rel"; mkdir -p "$(dirname "$d/$rel")"
+    cp -R "templates/pair/$rel" "$d/$rel"
+    if [ -d "$d/$rel" ]; then find "$d/$rel" -type f | while read -r f; do fill "$p" "$f"; done
+    else fill "$p" "$d/$rel"; fi
+  done
+  CHANGED=1
+}
+cmd_folders() {
+  local p; for p in $(expand_pairs "$1"); do
+    if [ -d "pairs/pair-$p" ]; then say "pairs/pair-$p exists"; continue; fi
+    mkdir -p "pairs/pair-$p"
+    (cd templates/pair && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||') | while read -r rel; do restore "$p" "$rel"; done
+    CHANGED=1; say "pairs/pair-$p created"
+  done
+}
+cmd_codeowners() {
+  {
+    echo "# Generated by scripts/lab.sh codeowners from lab.conf and pairs.csv. Don't edit by hand."
+    echo "*            @$TRAINER"
+    echo "/.github/    @$TRAINER"
+    pair_rows | while IFS=, read -r p u1 u2; do echo "/pairs/pair-$p/   @$u1 @$u2"; done
+  } > .github/CODEOWNERS
+  CHANGED=1; say "CODEOWNERS written."
+}
+commit_files() {  # commit_files MESSAGE: commit and push straight to main
+  [ "$CHANGED" = 1 ] || return 0
+  git add -A pairs
+  [ -f .github/CODEOWNERS ] && git add .github/CODEOWNERS
+  git diff --cached --quiet && { CHANGED=0; return 0; }
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    git config user.name "github-actions[bot]"
+    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+  fi
+  git commit -qm "$1"
+  git push -q origin HEAD:main || die "push to main refused. In Actions: check the lab-admin environment has LAB_DEPLOY_KEY and the ruleset lists the deploy key as a bypass (scripts/admin-setup.sh). Locally: run this as an organisation owner."
+  CHANGED=0; say "Committed: $1"
+}
+
+# ---------- seeding --------------------------------------------------------------
+issue() {  # issue PAIR TITLE BODY LABELS -> prints the URL
+  slow; gh issue create -R "$REPO" --title "$2" --body "$3
+
+<!-- seed:$5 -->" --label "pair-$1${4:+,$4}"
+}
+seed_lab2() {
+  local p="$1" t url
+  for t in "Update programme plan with new cut-over date|ws-programme" \
+           "Provision test environment database|ws-platform" \
+           "Run data-quality checks on November extract|ws-data"; do
+    url=$(issue "$p" "${t%%|*}" "Done this week." "${t##*|}" lab-2); slow; gh issue close "$url" >/dev/null
+  done
+  issue "$p" "Draft cut-over communication plan" "In progress." ws-change lab-2 >/dev/null
+  issue "$p" "Configure monitoring for the reporting service" "In progress." ws-platform lab-2 >/dev/null
+  issue "$p" "Map legacy report fields to the new model" "In progress." ws-data lab-2 >/dev/null
+  issue "$p" "Load historic data into staging" "Waiting for storage quota approval." "ws-data,blocked" lab-2 >/dev/null
+  issue "$p" "Schedule user acceptance testing" "Waiting for test environment sign-off." "ws-programme,blocked" lab-2 >/dev/null
+}
+seed_lab3() {
+  local p="$1"
+  r(){ issue "$p" "[Request] $1" "$2" request lab-3 >/dev/null; }
+  r "Can't open the finance dashboard" "Since Monday I get 'access denied'. Impact: Normal"
+  r "Read access to the sales data share" "Needed for the Q4 review in 3 days. Impact: Deadline within 5 days"
+  r "Customer portal shows other customers' invoices" "A customer can see invoices that aren't theirs. Impact: Blocks my team's work"
+  r "Nightly pipeline failed, morning reports are empty" "All 9:00 reports are blank. Impact: Blocks my team's work"
+  r "Something is wrong with the numbers" "Impact: Normal"
+  r "How do I export the board to Excel?" "Impact: Normal"
+}
+seed_lab4() {
+  local p="$1" f
+  for f in incidents/*.md; do issue "$p" "[Incident] $(head -1 "$f")" "$(cat "$f")" "" lab-4 >/dev/null; done
+}
+seed_lab5() {  # writes last-release.md, then merges three labelled pull requests
+  local p="$1" d="pairs/pair-$1" i=0 title risk note b
+  mkdir -p "$d"
+  printf '# Last release, pair %s\n\nVersion: v1.0\nReleased: %s\n' "$p" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$d/last-release.md"
+  CHANGED=1; commit_files "pair-$p: mark release v1.0"
+  sleep 2
+  while IFS='|' read -r title risk note; do
+    i=$((i+1)); b="seed/pair-$p-change-$i-$(date +%s)"
+    git switch -q -c "$b"
+    mkdir -p "$d/app-changes"; echo "$title" > "$d/app-changes/change-$i.md"
+    git add "$d/app-changes" && git commit -qm "$title" && git push -q -u origin "$b"
+    slow; gh pr create -R "$REPO" -B main -H "$b" -t "$title" -b "Risk: $risk. $note
+
+<!-- seed:lab-5 -->" -l "pair-$p" >/dev/null
+    # "Merge" by fast-forwarding main to the branch: the deploy key (in Actions) or an
+    # organisation owner (locally) may push to main, and GitHub then marks the PR merged.
+    git push -q origin "HEAD:main" || die "push to main refused (see commit_files)."
+    for _ in 1 2 3 4 5 6; do
+      [ "$(gh pr view "$b" -R "$REPO" --json state -q .state 2>/dev/null)" = MERGED ] && break; sleep 5
+    done
+    [ "$(gh pr view "$b" -R "$REPO" --json state -q .state 2>/dev/null)" = MERGED ] || say "warning: PR for $b not shown as merged yet"
+    git push -q origin --delete "$b" 2>/dev/null || true
+    git switch -q main; git pull -q --ff-only origin main
+  done <<'EOF'
+Fix rounding in monthly KPI totals|low|Rollback: revert the commit.
+Memory limit raised for the reporting service|medium|Rollback: restore the previous limit.
+Hotfix for login session timeout|medium|Internal note (confidential): raised by a key customer.
+EOF
+}
+cmd_seed() {
+  local p lab; for p in $(expand_pairs "$1"); do for lab in $(expand_labs "$2"); do
+    case "$lab" in
+      lab-2) seed_lab2 "$p" ;; lab-3) seed_lab3 "$p" ;;
+      lab-4) seed_lab4 "$p" ;; lab-5) seed_lab5 "$p" ;;
+      *) continue ;;        # LAB-1 and LAB-6 start from files only
+    esac; say "seeded pair-$p $lab"; done; done
+}
+
+# ---------- reset ----------------------------------------------------------------
+archive_issue() { slow; gh issue edit "$1" -R "$REPO" --remove-label "pair-$2" --add-label archived >/dev/null 2>&1 || true
+                  gh issue close "$1" -R "$REPO" --reason "not planned" >/dev/null 2>&1 || true; }
+issues_of() {  # issues_of PAIR LAB -> issue numbers that belong to that lab
+  local p="$1" lab="$2"
+  gh issue list -R "$REPO" --state all --limit 1000 --json number,title,body,labels |
+  jq -r --arg p "pair-$p" --arg lab "$lab" '
+    .[] | (.labels|map(.name)) as $l
+    | (($l|index($p))!=null) as $mine
+    | (.title|contains($p+":")) as $named
+    | ( if   $lab=="lab-2" then $mine and (.body|contains("seed:lab-2"))
+        elif $lab=="lab-3" then ($mine and (($l|index("request"))!=null)) or ($named and (($l|index("escalation"))!=null))
+        elif $lab=="lab-4" then $mine and ((.body|contains("seed:lab-4")) or (($l|index("incident"))!=null))
+        elif $lab=="lab-6" then ($named and (($l|index("compliance-gap"))!=null)) or ($mine and (($l|index("canvas"))!=null))
+        elif $lab=="lab-1" then $mine and ((.body|contains("seed:"))|not)
+             and (($l|index("request"))==null) and (($l|index("incident"))==null) and (($l|index("canvas"))==null)
+        else false end ) as $hit
+    | select($hit and (($l|index("archived"))==null)) | .number'
+}
+prs_of() {  # prs_of PAIR LAB -> open pull requests that touch that lab's files
+  local d="pairs/pair-$1/" re
+  case "$2" in
+    lab-1) re="owners.md" ;; lab-2) re="(status/|status-reporter)" ;;
+    lab-3) re="(rules/triage|README.md)" ;; lab-4) re="rules/incident" ;;
+    lab-5) re="(release-notes/|change-records/|rules/release)" ;;
+    lab-6) re="(procedure/|rules/compliance)" ;;
+  esac
+  gh pr list -R "$REPO" --state open --limit 500 --json number,files |
+  jq -r --arg d "$d" --arg re "$re" '.[] | select(any(.files[]; (.path|startswith($d)) and (.path|ltrimstr($d)|test($re)))) | .number'
+}
+files_of() { case "$1" in
+  lab-1) echo "owners.md" ;; lab-2) echo "status-reporter.agent.md status" ;;
+  lab-3) echo "rules/triage-rules.md README.md" ;;
+  lab-4) echo "rules/incident-template.md rules/incident-skill-description.md" ;;
+  lab-5) echo "rules/release-rules.md release-notes change-records app-changes" ;;
+  lab-6) echo "rules/compliance-rules.md procedure" ;; esac; }
+cmd_reset() {
+  local p lab n
+  git switch -q main 2>/dev/null || true; git pull -q origin main
+  for p in $(expand_pairs "$1"); do
+    [ -d "pairs/pair-$p" ] || cmd_folders "$p"
+    for lab in $(expand_labs "$2"); do
+      for n in $(prs_of "$p" "$lab"); do slow; gh pr close "$n" -R "$REPO" --delete-branch \
+        -c "Closed by reset-lab ($lab)." >/dev/null 2>&1 || true; done
+      for n in $(issues_of "$p" "$lab"); do archive_issue "$n" "$p"; done
+      # shellcheck disable=SC2046
+      restore "$p" $(files_of "$lab")
+      say "reset pair-$p $lab"
+    done
+    commit_files "pair-$p: reset $2"
+    cmd_seed "$p" "$2"
+  done
+}
+
+# ---------- checks (no AI) -------------------------------------------------------
+cmd_check() {
+  local fails=0 p u n
+  row(){ printf '| %s | %s | %s |\n' "$1" "$2" "$3"; [ "$1" = "FAIL" ] && fails=$((fails+1)); return 0; }
+  echo "| Result | Check | Detail |"; echo "| --- | --- | --- |"
+  if [ -z "$TRAINER" ] || [ "$TRAINER" = "YOUR-USERNAME" ]; then row FAIL "lab.conf" "set TRAINER"; else row PASS "lab.conf" "trainer @$TRAINER"; fi
+  n=$(pair_rows | wc -l | tr -d ' ')
+  if [ "$n" -lt 2 ]; then row FAIL "pairs.csv" "fewer than 2 pairs"; else row PASS "pairs.csv" "$n pairs, including 00"; fi
+  for u in $(pair_rows | cut -d, -f2,3 | tr ',' '\n' | sort -u); do
+    if [[ "$u" == *PARTICIPANT* || "$u" == YOUR-* ]]; then row FAIL "pairs.csv" "placeholder $u"
+    elif ! gh api "users/$u" >/dev/null 2>&1; then row FAIL "pairs.csv" "no GitHub user $u"; fi
+  done
+  n=0; for p in $(pair_rows | cut -d, -f1); do [ -d "pairs/pair-$p" ] || { row FAIL "folders" "pairs/pair-$p missing (run setup-lab)"; n=1; }; done
+  [ "$n" = 0 ] && row PASS "folders" "every pair has its folder"
+  n=$(gh api "repos/$REPO/codeowners/errors" -q '.errors|length' 2>/dev/null || echo "?")
+  case "$n" in 0) row PASS "CODEOWNERS" "no errors" ;; "?") row WARN "CODEOWNERS" "could not read" ;;
+               *) row FAIL "CODEOWNERS" "$n errors: invited users who haven't accepted yet show here" ;; esac
+  for u in $(pair_rows | cut -d, -f2,3 | tr ',' '\n' | sort -u); do
+    n=$(gh api "repos/$REPO/collaborators/$u/permission" -q .permission 2>/dev/null || echo unknown)
+    case "$n" in admin|maintain|write) ;; unknown) row WARN "access" "could not read the access of $u" ;;
+      *) row FAIL "access" "$u has $n access, needs write (invitation not accepted?)" ;; esac
+  done
+  n=$(gh label list -R "$REPO" --limit 300 --json name -q '.[].name' | grep -cE '^(request|incident|compliance-gap|archived|pair-[0-9]{2})$' || true)
+  if [ "$n" -ge 5 ]; then row PASS "labels" "present"; else row FAIL "labels" "missing (run setup-lab)"; fi
+  if gh api "repos/$REPO/rulesets" -q '.[].name' 2>/dev/null | grep -q "gh700-lab"; then row PASS "ruleset" "gh700-lab: reviewed pull requests"
+  else row WARN "ruleset" "not found or not readable (TRAINER.md, step 6)"; fi
+  n=0; for f in .github/workflows/*.md; do [ -f "${f%.md}.lock.yml" ] || { row FAIL "compiled" "$f has no .lock.yml: run gh aw compile"; n=1; }; done
+  [ "$n" = 0 ] && row PASS "compiled" "every agentic workflow has its lock file"
+  if [ "${HAS_COPILOT_TOKEN:-unknown}" = "true" ]; then row PASS "secret" "COPILOT_GITHUB_TOKEN set"
+  elif [ "${HAS_COPILOT_TOKEN:-unknown}" = "false" ]; then row FAIL "secret" "COPILOT_GITHUB_TOKEN missing"
+  else row WARN "secret" "not checked outside Actions"; fi
+  for p in $(expand_pairs all); do
+    n=$(gh issue list -R "$REPO" -l "pair-$p" -l request --state open --json number -q length)
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    [ "$n" -ge 6 ] || row WARN "seed" "pair-$p has $n open requests (LAB-3 expects 6 or more)"
+  done
+  echo; [ "$fails" -eq 0 ] && echo "All required checks passed." || echo "$fails required check(s) failed."
+  [ "$fails" -eq 0 ]
+}
+
+# ---------- run all pairs --------------------------------------------------------
+wait_idle() {  # wait_idle WORKFLOW_FILE: until no run of it is queued or running
+  local wf="$1" i n
+  for i in $(seq 1 90); do
+    n=$(gh run list -R "$REPO" --workflow "$wf" --limit 50 --json status -q '[.[]|select(.status!="completed")]|length')
+    [ "$n" = 0 ] && return 0; sleep 20
+  done
+  say "Still running after 30 minutes; carrying on."
+}
+cmd_run_all() {
+  local wf="$1" want="${2:-all}" version="${3:-1.1.0}" p pr count=0 lock
+  lock="$wf.lock.yml"; [ -f ".github/workflows/$lock" ] || die "no .github/workflows/$lock"
+  echo "| Pair | Result |"; echo "| --- | --- |"
+  for p in $(expand_pairs "$want"); do
+    if [ "$want" = "all" ] && [ "$p" = "00" ]; then continue; fi
+    args=(-f "pair=$p")
+    case "$wf" in
+      release-notes) args+=(-f "version=$version") ;;
+      compliance-check)
+        pr=$(gh pr list -R "$REPO" --state open --limit 500 --json number,files |
+             jq -r --arg d "pairs/pair-$p/procedure/" '[.[]|select(any(.files[]; .path|startswith($d)))][0].number // empty')
+        if [ -z "$pr" ]; then echo "| $p | skipped: no open pull request changes pairs/pair-$p/procedure/ |"; continue; fi
+        args+=(-f "pr=$pr") ;;
+    esac
+    gh workflow run "$lock" -R "$REPO" "${args[@]}" && echo "| $p | started${pr:+ for PR #$pr} |"
+    pr=""; count=$((count+1)); sleep 3
+    if [ $((count % WAVE_SIZE)) -eq 0 ]; then sleep 15; wait_idle "$lock"; fi
+  done
+}
+
+cmd_require_admin() {
+  local perm; perm=$(gh api "repos/$REPO/collaborators/$1/permission" -q .permission 2>/dev/null || echo none)
+  [ "$perm" = "admin" ] || die "$1 is not an admin of $REPO. Only the trainer runs this."
+}
+
+case "${1:-}" in
+  labels) cmd_labels ;;
+  folders) cmd_folders "${2:-all}"; commit_files "Create pair folders" ;;
+  codeowners) cmd_codeowners; commit_files "Update CODEOWNERS from pairs.csv" ;;
+  seed) cmd_seed "${2:?PAIRS}" "${3:?LAB}" ;;
+  reset) cmd_reset "${2:?PAIRS}" "${3:?LAB}" ;;
+  check) cmd_check ;;
+  run-all) cmd_run_all "${2:?WORKFLOW}" "${3:-all}" "${4:-1.1.0}" ;;
+  require-admin) cmd_require_admin "${2:?USER}" ;;
+  *) sed -n '2,22p' "$0"; exit 1 ;;
+esac

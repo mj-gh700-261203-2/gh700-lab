@@ -1,0 +1,25 @@
+name: Action item
+description: An action agreed in a meeting
+title: "[Action] "
+labels: ["action-item"]
+body:
+  - type: markdown
+    attributes:
+      value: "After you create the issue, add your pair label (pair-NN) under Labels."
+  - type: textarea
+    id: action
+    attributes:
+      label: Action
+      description: What has to be done, in one or two sentences
+    validations:
+      required: true
+  - type: input
+    id: due
+    attributes:
+      label: Due date
+      placeholder: YYYY-MM-DD, or "Not set"
+  - type: input
+    id: source
+    attributes:
+      label: Source meeting
+      placeholder: Steering meeting 18 Nov 2026

@@ -1,0 +1,56 @@
+# Trainer button: run the evening before and 30 minutes before every session.
+# Part 1 checks the set-up without AI. Part 2 makes one tiny agentic run, which
+# proves the token, billing, policy, model and firewall in one go.
+name: preflight
+on:
+  workflow_dispatch:
+    inputs:
+      ai:
+        description: 'Also make one tiny AI run (uses a few credits)'
+        type: boolean
+        default: true
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: read
+concurrency: { group: preflight, cancel-in-progress: false }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: copilot        # so the job can see whether the token is set
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HAS_COPILOT_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Only the trainer may run this
+        run: scripts/lab.sh require-admin "${{ github.actor }}"
+      - name: Set-up checks (no AI)
+        run: |
+          echo "## Pre-flight: set-up" >> "$GITHUB_STEP_SUMMARY"
+          scripts/lab.sh check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: One tiny AI run
+        if: ${{ inputs.ai }}
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          n=$(gh issue list -R "$R" -l preflight --state open --json number -q '.[0].number // empty')
+          [ -n "$n" ] || n=$(gh issue create -R "$R" -t "Pre-flight" -l preflight \
+                 -b "The preflight workflow comments here. Keep this issue open." | grep -o '[0-9]*$')
+          start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run preflight-ping.lock.yml -R "$R" -f issue="$n"
+          sleep 20
+          id=$(gh run list -R "$R" --workflow preflight-ping.lock.yml --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run watch "$id" -R "$R" --interval 15 >/dev/null || true
+          concl=$(gh run view "$id" -R "$R" --json conclusion -q .conclusion)
+          ok=$(gh api "repos/$R/issues/$n/comments?since=$start" -q '[.[]|select(.body|contains("Pre-flight OK"))]|length')
+          {
+            echo "## Pre-flight: AI run"
+            echo "Run: $GITHUB_SERVER_URL/$R/actions/runs/$id (conclusion: $concl)"
+            if [ "$ok" -ge 1 ]; then echo "PASS: the agent posted 'Pre-flight OK' on issue #$n."
+            else echo "FAIL: no 'Pre-flight OK' comment. Open the run. Usual causes, in order: the secret, Copilot billing, the CLI policy, the model, 0 tool calls."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$ok" -ge 1 ]

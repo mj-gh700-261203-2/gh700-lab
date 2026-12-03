@@ -1,0 +1,35 @@
+name: Solution canvas (LAB-6)
+description: Design an agentic solution with your partner before you build it
+title: "[Canvas] pair-"
+labels: ["canvas"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong today, for whom, and how often?
+    validations:
+      required: true
+  - type: textarea
+    id: components
+    attributes:
+      label: Components
+      description: Which agent, skill, workflow, tools and data does it need?
+  - type: textarea
+    id: decisions
+    attributes:
+      label: Decision points
+      description: Where must a person decide? Who, and with which GitHub control?
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Execution mode
+      options:
+        - On demand (someone runs it)
+        - On an event (issue, label, pull request)
+        - On a schedule
+  - type: textarea
+    id: measure
+    attributes:
+      label: Value measure
+      description: How will you know it works? Measure before and after.
