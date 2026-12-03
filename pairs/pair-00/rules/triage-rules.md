@@ -12,6 +12,8 @@ pairs/pair-00/owners.md.
 - p2 if a deadline is within 5 days.
 - p3 otherwise.
 
+Anything about invoices is urgent
+
 ## Owner
 Look up the category in pairs/pair-00/owners.md and suggest that team and
 person in a comment. Never assign anyone.
